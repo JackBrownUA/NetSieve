@@ -6,8 +6,11 @@ import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.Inet4Address
 import java.net.InetAddress
+import java.net.InetSocketAddress
 import java.net.URL
 import java.net.URLEncoder
+import javax.net.ssl.SSLSocket
+import javax.net.ssl.SSLSocketFactory
 
 enum class DnsVerdict {
     OK,
@@ -39,7 +42,7 @@ object DnsChecker {
             .substringBefore("#")
             .substringBefore(":")
             .trim()
-            .ifEmpty { "github.com" }
+            .ifEmpty { "google.com" }
     }
 
     suspend fun check(rawDomain: String): DnsCheckResult = withContext(Dispatchers.IO) {
@@ -95,6 +98,11 @@ object DnsChecker {
             val sysPrefix = sysIp.split(".").take(2).joinToString(".")
             dohIps.any { dohIp -> dohIp.startsWith("$sysPrefix.") }
         }
+        val tlsValidOnSysIp = if (!hasPrivateOrBogon && !exactMatch && !sameSubnet && systemIps.isNotEmpty()) {
+            verifyTlsCertMatchesDomain(systemIps.first(), domain)
+        } else {
+            false
+        }
 
         val (verdict, details) = when {
             systemIps.isEmpty() -> DnsVerdict.SPOOFED to
@@ -105,8 +113,10 @@ object DnsChecker {
                 "Адреса системного DNS и $dohProvider совпадают — подмены не обнаружено."
             sameSubnet -> DnsVerdict.OK to
                 "Адреса в одной подсети (разные CDN-узлы) — подмена маловероятна."
+            tlsValidOnSysIp -> DnsVerdict.OK to
+                "Разные CDN-подсети, но TLS-сертификат на системном IP подлинный — подмены нет."
             else -> DnsVerdict.SUSPICIOUS to
-                "Системный DNS вернул другие IP-подсети, чем $dohProvider. Возможна подмена или проксирование DNS."
+                "Системный DNS вернул другие IP-подсети, чем $dohProvider, и TLS не подтвердился. Возможна подмена DNS."
         }
 
         DnsCheckResult(
@@ -119,6 +129,22 @@ object DnsChecker {
             verdict = verdict,
             details = details
         )
+    }
+
+    private fun verifyTlsCertMatchesDomain(ip: String, domain: String): Boolean {
+        return runCatching {
+            val factory = SSLSocketFactory.getDefault() as SSLSocketFactory
+            val socket = factory.createSocket() as SSLSocket
+            socket.use { ssl ->
+                val params = ssl.sslParameters
+                params.endpointIdentificationAlgorithm = "HTTPS"
+                ssl.sslParameters = params
+                ssl.soTimeout = 3000
+                ssl.connect(InetSocketAddress(ip, 443), 3000)
+                ssl.startHandshake()
+                true
+            }
+        }.getOrDefault(false)
     }
 
     private fun queryDoh(urlStr: String): List<String> {

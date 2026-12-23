@@ -30,6 +30,7 @@ target_include_directories(netsieve PRIVATE ${BYEDPI_DIR})
 target_compile_definitions(netsieve PRIVATE _DEFAULT_SOURCE _GNU_SOURCE)
 target_compile_options(netsieve PRIVATE
     -Wall
+    -Werror=implicit-function-declaration
     -Wno-unused-parameter
     -Wno-unused-function
     -Wno-sign-compare

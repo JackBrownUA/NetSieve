@@ -1,7 +1,6 @@
 package io.github.jackbrownua.netsieve.ui
 
 import android.content.pm.ApplicationInfo
-import android.content.pm.PackageManager
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -46,6 +45,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -67,6 +67,7 @@ import io.github.jackbrownua.netsieve.core.DnsVerdict
 import io.github.jackbrownua.netsieve.core.StrategyTestResult
 import io.github.jackbrownua.netsieve.core.StrategyTester
 import io.github.jackbrownua.netsieve.data.SplitMode
+import io.github.jackbrownua.netsieve.vpn.TunnelProbeState
 import io.github.jackbrownua.netsieve.vpn.VpnState
 import io.github.jackbrownua.netsieve.vpn.VpnStatus
 import io.github.jackbrownua.netsieve.vpn.VpnUiState
@@ -74,6 +75,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 @Composable
 fun HomeScreen(
@@ -81,7 +85,8 @@ fun HomeScreen(
     abi: String,
     onRadarClick: () -> Unit,
     onSelectPreset: (String) -> Unit,
-    onUpdateCustomArgs: (String) -> Unit
+    onUpdateCustomArgs: (String) -> Unit,
+    onOpenAutoPick: () -> Unit
 ) {
     val isDisconnected = uiState.status == VpnStatus.DISCONNECTED || uiState.status == VpnStatus.PAUSED
     val statusColor = when (uiState.status) {
@@ -131,7 +136,11 @@ fun HomeScreen(
 
             Text(
                 text = when (uiState.status) {
-                    VpnStatus.CONNECTED -> "127.0.0.1:1080 → TUN • DNS ${uiState.dnsPrimary}"
+                    VpnStatus.CONNECTED -> {
+                        val portLabel = uiState.activePort?.toString() ?: "—"
+                        val ipv6Label = if (uiState.enableIpv6) "IPv4+6" else "IPv4"
+                        "127.0.0.1:$portLabel → TUN ($ipv6Label) • DNS ${uiState.dnsPrimary}"
+                    }
                     VpnStatus.PAUSED -> "На паузе • Нажмите радар для возобновления"
                     else -> "Локальный режим ($abi) • DNS ${uiState.dnsPrimary}"
                 },
@@ -140,6 +149,8 @@ fun HomeScreen(
             )
 
             val splitSummary = when {
+                uiState.splitMode == SplitMode.INCLUDE_SELECTED && uiState.selectedApps.isEmpty() ->
+                    "Только выбранные (не выбрано)"
                 uiState.selectedApps.isEmpty() -> "Все приложения"
                 uiState.splitMode == SplitMode.INCLUDE_SELECTED -> "Только выбранные (${uiState.selectedApps.size})"
                 else -> "Кроме выбранных (${uiState.selectedApps.size})"
@@ -150,6 +161,67 @@ fun HomeScreen(
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
+
+            if (uiState.status == VpnStatus.CONNECTED) {
+                when (val probe = uiState.probeState) {
+                    is TunnelProbeState.Checking -> {
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Text(
+                            text = "Проверка прохождения трафика...",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    is TunnelProbeState.Verified -> {
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                Icons.Rounded.CheckCircle,
+                                contentDescription = null,
+                                tint = NetSieveColors.Emerald,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = "Трафик проверен (${probe.domain} • ${probe.latencyMs} мс)",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = NetSieveColors.Emerald,
+                                fontWeight = FontWeight.Medium
+                            )
+                        }
+                    }
+                    is TunnelProbeState.Failed -> {
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(
+                                modifier = Modifier.weight(1f),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    Icons.Rounded.WarningAmber,
+                                    contentDescription = null,
+                                    tint = NetSieveColors.Amber,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = "Проверка не прошла (${probe.domain}): ${probe.reason}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = NetSieveColors.Amber
+                                )
+                            }
+                            TextButton(onClick = onOpenAutoPick) {
+                                Text("Автоподбор")
+                            }
+                        }
+                    }
+                    TunnelProbeState.Idle -> Unit
+                }
+            }
 
             if (uiState.errorMessage != null) {
                 Spacer(modifier = Modifier.height(8.dp))
@@ -164,19 +236,7 @@ fun HomeScreen(
             HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.4f))
             Spacer(modifier = Modifier.height(12.dp))
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-           StatBlock(
-                    label = "Загрузка (↓ ${formatSpeed(uiState.rxSpeedBytesPerSec)})",
-                    value = formatBytes(uiState.rxBytes)
-                )
-                StatBlock(
-                    label = "Отдача (↑ ${formatSpeed(uiState.txSpeedBytesPerSec)})",
-                    value = formatBytes(uiState.txBytes)
-                )
-            }
+            TrafficStatsRow()
         }
 
         Spacer(modifier = Modifier.height(14.dp))
@@ -252,7 +312,7 @@ fun HomeScreen(
                     value = uiState.customArgs,
                     onValueChange = onUpdateCustomArgs,
                     enabled = isDisconnected,
-                    label = { Text("Аргументы (без -i и -p)") },
+                    label = { Text("Аргументы (белый список флагов)") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(14.dp)
@@ -261,6 +321,24 @@ fun HomeScreen(
         }
 
         Spacer(modifier = Modifier.height(20.dp))
+    }
+}
+
+@Composable
+private fun TrafficStatsRow() {
+    val stats by VpnState.stats.collectAsState()
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        StatBlock(
+            label = "Загрузка (↓ ${formatSpeed(stats.rxSpeedBytesPerSec)})",
+            value = formatBytes(stats.rxBytes)
+        )
+        StatBlock(
+            label = "Отдача (↑ ${formatSpeed(stats.txSpeedBytesPerSec)})",
+            value = formatBytes(stats.txBytes)
+        )
     }
 }
 
@@ -280,14 +358,13 @@ private fun StatBlock(label: String, value: String) {
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun AutoPickScreen(
     uiState: VpnUiState,
     onApplyPreset: (String) -> Unit
 ) {
     val scope = rememberCoroutineScope()
-    var testDomain by remember { mutableStateOf("github.com") }
+    var testDomain by remember { mutableStateOf("") }
     var isRunning by remember { mutableStateOf(false) }
     var currentIndex by remember { mutableStateOf(0) }
     var currentTitle by remember { mutableStateOf("") }
@@ -317,17 +394,29 @@ fun AutoPickScreen(
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
 
+            if (uiState.lastTestedAtMs > 0L) {
+                val dateFmt = remember { SimpleDateFormat("dd.MM HH:mm", Locale.getDefault()) }
+                val testedDomain = uiState.lastTestedDomain.ifBlank { "google.com" }
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = "Последний подбор: ${dateFmt.format(Date(uiState.lastTestedAtMs))} ($testedDomain)",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+
             Spacer(modifier = Modifier.height(12.dp))
-            Spacer(modifier = Modifier.height(10.dp))
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                listOf("GitHub" to "github.com", "MarineTraffic" to "www.marinetraffic.com", "YouTube" to "youtube.com", "Discord" to "discord.com", "Telegram" to "telegram.org").forEach { (label, host) ->
-                    FilterChip(selected = testDomain.trim().lowercase().contains(host), onClick = { if (!isRunning) testDomain = host }, label = { Text(label) })
-                    } }
             OutlinedTextField(
                 value = testDomain,
                 onValueChange = { testDomain = it },
                 enabled = !isRunning,
                 label = { Text("Целевой домен для проверки") },
+                placeholder = {
+                    Text(
+                        text = "google.com",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
+                    )
+                },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(14.dp)
@@ -343,17 +432,18 @@ fun AutoPickScreen(
             }
 
             Spacer(modifier = Modifier.height(14.dp))
-             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (!isRunning) {
                     Button(
                         onClick = {
                             results = emptyList()
                             currentIndex = 0
                             isRunning = true
+                            val target = testDomain.trim().ifEmpty { "google.com" }
                             testJob = scope.launch {
                                 try {
                                     StrategyTester.runAll(
-                                        rawDomain = testDomain,
+                                        rawDomain = target,
                                         presets = VpnState.presets,
                                         onStepStart = { preset, idx ->
                                             currentIndex = idx
@@ -406,8 +496,7 @@ fun AutoPickScreen(
                         )
                     }
                 }
-             } 
-      
+            }
 
             if (isRunning) {
                 Spacer(modifier = Modifier.height(14.dp))
@@ -483,14 +572,15 @@ fun AutoPickScreen(
 @Composable
 fun DnsSettingsScreen(
     uiState: VpnUiState,
-    onSaveDns: (String, String) -> Unit
+    onSaveDns: (String, String) -> Unit,
+    onToggleIpv6: (Boolean) -> Unit
 ) {
     val scope = rememberCoroutineScope()
     var primaryInput by remember(uiState.dnsPrimary) { mutableStateOf(uiState.dnsPrimary) }
     var secondaryInput by remember(uiState.dnsSecondary) { mutableStateOf(uiState.dnsSecondary) }
     var savedNotice by remember { mutableStateOf(false) }
 
-    var checkDomain by remember { mutableStateOf("github.com") }
+    var checkDomain by remember { mutableStateOf("") }
     var checking by remember { mutableStateOf(false) }
     var checkResult by remember { mutableStateOf<DnsCheckResult?>(null) }
 
@@ -508,6 +598,33 @@ fun DnsSettingsScreen(
             .padding(horizontal = 18.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
+        GlassCard {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Маршрутизировать IPv6",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = "Выключите, если сеть или фаервол режет IPv6 и сайты долго открываются. Применяется при следующем запуске.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Spacer(modifier = Modifier.width(12.dp))
+                Switch(
+                    checked = uiState.enableIpv6,
+                    onCheckedChange = onToggleIpv6
+                )
+            }
+        }
+
         GlassCard {
             Text(
                 text = "DNS-серверы для туннеля",
@@ -596,7 +713,7 @@ fun DnsSettingsScreen(
             )
             Spacer(modifier = Modifier.height(6.dp))
             Text(
-                text = "Сравнивает ответ системного DNS сети с зашифрованным DoH (Cloudflare / Google).",
+                text = "Сравнивает ответ системного DNS сети с зашифрованным DoH (Cloudflare / Google) и проверяет подлинность TLS.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -607,6 +724,12 @@ fun DnsSettingsScreen(
                 onValueChange = { checkDomain = it },
                 enabled = !checking,
                 label = { Text("Домен для проверки") },
+                placeholder = {
+                    Text(
+                        text = "google.com",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
+                    )
+                },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(14.dp)
@@ -616,9 +739,10 @@ fun DnsSettingsScreen(
             Button(
                 onClick = {
                     checking = true
+                    val target = checkDomain.trim().ifEmpty { "google.com" }
                     scope.launch {
                         try {
-                            checkResult = DnsChecker.check(checkDomain)
+                            checkResult = DnsChecker.check(target)
                         } finally {
                             checking = false
                         }
@@ -704,7 +828,7 @@ fun AppPickerScreen(
         allApps = withContext(Dispatchers.IO) {
             val pm = context.packageManager
             val myPkg = context.packageName
-            pm.getInstalledApplications(PackageManager.GET_META_DATA)
+            pm.getInstalledApplications(0)
                 .filter { it.packageName != myPkg }
                 .map { appInfo ->
                     val label = runCatching { pm.getApplicationLabel(appInfo).toString() }
@@ -849,9 +973,9 @@ fun AppPickerScreen(
 
 @Composable
 fun LogsScreen(
-    logs: List<String>,
     onClear: () -> Unit
 ) {
+    val logs by VpnState.logs.collectAsState()
     val clipboard = LocalClipboardManager.current
 
     Column(
@@ -916,16 +1040,17 @@ fun LogsScreen(
 private fun formatBytes(bytes: Long): String {
     if (bytes < 1024L) return "$bytes Б"
     val kb = bytes / 1024.0
-    if (kb < 1024.0) return String.format("%.1f КБ", kb)
+    if (kb < 1024.0) return String.format(Locale.US, "%.1f КБ", kb)
     val mb = kb / 1024.0
-    if (mb < 1024.0) return String.format("%.2f МБ", mb)
+    if (mb < 1024.0) return String.format(Locale.US, "%.2f МБ", mb)
     val gb = mb / 1024.0
-    return String.format("%.2f ГБ", gb)
+    return String.format(Locale.US, "%.2f ГБ", gb)
 }
+
 private fun formatSpeed(bytesPerSec: Long): String {
     if (bytesPerSec < 1024L) return "$bytesPerSec Б/с"
     val kb = bytesPerSec / 1024.0
-    if (kb < 1024.0) return String.format("%.0f КБ/с", kb)
+    if (kb < 1024.0) return String.format(Locale.US, "%.0f КБ/с", kb)
     val mb = kb / 1024.0
-    return String.format("%.1f МБ/с", mb)
+    return String.format(Locale.US, "%.1f МБ/с", mb)
 }

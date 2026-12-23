@@ -1,6 +1,10 @@
 package io.github.jackbrownua.netsieve.core
 
+import android.util.Log
+
 object NativeBridge {
+
+    private const val TAG = "NetSieveBridge"
 
     @Volatile
     private var loaded = false
@@ -12,6 +16,7 @@ object NativeBridge {
             loaded = true
             true
         } catch (t: Throwable) {
+            Log.e(TAG, "Failed to load libnetsieve.so", t)
             false
         }
     }

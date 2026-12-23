@@ -48,7 +48,7 @@ class NetSieveTileService : TileService() {
                     runCatching { stopService(Intent(this, NetSieveVpnService::class.java)) }
                 }
             }
-            VpnStatus.DISCONNECTED , VpnStatus.PAUSED-> {
+            VpnStatus.DISCONNECTED, VpnStatus.PAUSED -> {
                 val prepareIntent = VpnService.prepare(this)
                 if (prepareIntent != null) {
                     val launchIntent = Intent(this, MainActivity::class.java).apply {
@@ -68,7 +68,11 @@ class NetSieveTileService : TileService() {
                     }
                 } else {
                     val startIntent = Intent(this, NetSieveVpnService::class.java).apply {
-                        action = if (current.status == VpnStatus.PAUSED) NetSieveVpnService.ACTION_RESUME else NetSieveVpnService.ACTION_START
+                        action = if (current.status == VpnStatus.PAUSED) {
+                            NetSieveVpnService.ACTION_RESUME
+                        } else {
+                            NetSieveVpnService.ACTION_START
+                        }
                     }
                     ContextCompat.startForegroundService(this, startIntent)
                 }

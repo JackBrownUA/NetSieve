@@ -7,3 +7,5 @@
 -keep class io.github.jackbrownua.netsieve.core.NativeBridge {
     native <methods>;
 }
+
+-keep class io.github.jackbrownua.netsieve.vpn.VpnActionReceiver { *; }

@@ -46,6 +46,7 @@ fun RadarButton(
 ) {
     val isConnected = status == VpnStatus.CONNECTED
     val isTransitioning = status == VpnStatus.CONNECTING || status == VpnStatus.DISCONNECTING
+    val animateWaves = isConnected || isTransitioning
 
     val coreColor by animateColorAsState(
         targetValue = when (status) {
@@ -69,54 +70,15 @@ fun RadarButton(
         label = "radarSecondaryColor"
     )
 
-    val infiniteTransition = rememberInfiniteTransition(label = "radarWaves")
-    val wave1 by infiniteTransition.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(2400, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "wave1"
-    )
-    val wave2 by infiniteTransition.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(2400, delayMillis = 800, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "wave2"
-    )
-    val wave3 by infiniteTransition.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(2400, delayMillis = 1600, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "wave3"
-    )
-
     Box(
         modifier = modifier.size(230.dp),
         contentAlignment = Alignment.Center
     ) {
-        Canvas(modifier = Modifier.size(230.dp)) {
-            val minR = 74.dp.toPx()
-            val maxR = size.minDimension / 2f
-
-            if (isConnected || isTransitioning) {
-                listOf(wave1, wave2, wave3).forEach { progress ->
-                    val radius = minR + (maxR - minR) * progress
-                    val alpha = (1f - progress) * 0.45f
-                    drawCircle(
-                        color = coreColor.copy(alpha = alpha),
-                        radius = radius,
-                        style = Stroke(width = 2.5.dp.toPx())
-                    )
-                }
-            } else {
+        if (animateWaves) {
+            RadarWavesCanvas(coreColor = coreColor)
+        } else {
+            Canvas(modifier = Modifier.size(230.dp)) {
+                val minR = 74.dp.toPx()
                 drawCircle(
                     color = coreColor.copy(alpha = 0.16f),
                     radius = minR + 14.dp.toPx(),
@@ -150,7 +112,11 @@ fun RadarButton(
         ) {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 Icon(
-                    imageVector = when (status) { VpnStatus.CONNECTED -> Icons.Rounded.Shield; VpnStatus.PAUSED -> Icons.Rounded.Pause; else -> Icons.Rounded.PowerSettingsNew },
+                    imageVector = when (status) {
+                        VpnStatus.CONNECTED -> Icons.Rounded.Shield
+                        VpnStatus.PAUSED -> Icons.Rounded.Pause
+                        else -> Icons.Rounded.PowerSettingsNew
+                    },
                     contentDescription = null,
                     tint = Color.White,
                     modifier = Modifier.size(44.dp)
@@ -169,6 +135,52 @@ fun RadarButton(
                     fontWeight = FontWeight.Bold
                 )
             }
+        }
+    }
+}
+
+@Composable
+private fun RadarWavesCanvas(coreColor: Color) {
+    val infiniteTransition = rememberInfiniteTransition(label = "radarWaves")
+    val wave1 by infiniteTransition.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(2400, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "wave1"
+    )
+    val wave2 by infiniteTransition.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(2400, delayMillis = 800, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "wave2"
+    )
+    val wave3 by infiniteTransition.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(2400, delayMillis = 1600, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "wave3"
+    )
+
+    Canvas(modifier = Modifier.size(230.dp)) {
+        val minR = 74.dp.toPx()
+        val maxR = size.minDimension / 2f
+        listOf(wave1, wave2, wave3).forEach { progress ->
+            val radius = minR + (maxR - minR) * progress
+            val alpha = (1f - progress) * 0.45f
+            drawCircle(
+                color = coreColor.copy(alpha = alpha),
+                radius = radius,
+                style = Stroke(width = 2.5.dp.toPx())
+            )
         }
     }
 }

@@ -72,7 +72,7 @@ import kotlinx.coroutines.launch
 enum class DrawerSection(val title: String, val icon: ImageVector) {
     HOME("Главная", Icons.Rounded.Home),
     AUTO_PICK("Автоподбор стратегии", Icons.Rounded.AutoFixHigh),
-    DNS("Настройки DNS", Icons.Rounded.Dns),
+    DNS("Сеть и DNS", Icons.Rounded.Dns),
     APPS("Выбор приложений", Icons.Rounded.Apps),
     LOGS("Логи", Icons.Rounded.Terminal)
 }
@@ -113,9 +113,9 @@ private fun NetSieveApp(
     val scope = rememberCoroutineScope()
     var currentSection by remember { mutableStateOf(DrawerSection.HOME) }
 
-    val startVpnService: () -> Unit = {
+    val startVpnService: (String) -> Unit = { actionName ->
         val intent = Intent(context, NetSieveVpnService::class.java).apply {
-            action = NetSieveVpnService.ACTION_START
+            action = actionName
         }
         ContextCompat.startForegroundService(context, intent)
     }
@@ -133,7 +133,7 @@ private fun NetSieveApp(
         contract = ActivityResultContracts.StartActivityForResult()
     ) { result ->
         if (result.resultCode == Activity.RESULT_OK) {
-            startVpnService()
+            startVpnService(NetSieveVpnService.ACTION_START)
         } else {
             VpnState.log("Пользователь отклонил разрешение VPN")
         }
@@ -141,36 +141,49 @@ private fun NetSieveApp(
 
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
-    ) {
+    ) { granted ->
+        if (!granted) {
+            VpnState.log("Уведомления отключены — кнопки Пауза/Стоп в шторке будут скрыты")
+        }
         val prepareIntent = VpnService.prepare(context)
         if (prepareIntent != null) {
             vpnPrepareLauncher.launch(prepareIntent)
         } else {
-            startVpnService()
+            startVpnService(NetSieveVpnService.ACTION_START)
         }
     }
 
     val handleRadarClick: () -> Unit = {
         if (!uiState.isAutoTesting) {
-            if (uiState.status == VpnStatus.CONNECTED) {
-                stopVpnService()
-            } else if (uiState.status == VpnStatus.PAUSED) { val intent = Intent(context, NetSieveVpnService::class.java).apply { action = NetSieveVpnService.ACTION_RESUME }; ContextCompat.startForegroundService(context, intent) } else if (uiState.status == VpnStatus.DISCONNECTED) {
-                val needNotifPerm = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-                    ContextCompat.checkSelfPermission(
-                        context,
-                        Manifest.permission.POST_NOTIFICATIONS
-                    ) != PackageManager.PERMISSION_GRANTED
-
-                if (needNotifPerm) {
-                    notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                } else {
+            when (uiState.status) {
+                VpnStatus.CONNECTED -> stopVpnService()
+                VpnStatus.PAUSED -> {
                     val prepareIntent = VpnService.prepare(context)
                     if (prepareIntent != null) {
                         vpnPrepareLauncher.launch(prepareIntent)
                     } else {
-                        startVpnService()
+                        startVpnService(NetSieveVpnService.ACTION_RESUME)
                     }
                 }
+                VpnStatus.DISCONNECTED -> {
+                    val needNotifPerm = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                        ContextCompat.checkSelfPermission(
+                            context,
+                            Manifest.permission.POST_NOTIFICATIONS
+                        ) != PackageManager.PERMISSION_GRANTED
+
+                    if (needNotifPerm) {
+                        notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                    } else {
+                        val prepareIntent = VpnService.prepare(context)
+                        if (prepareIntent != null) {
+                            vpnPrepareLauncher.launch(prepareIntent)
+                        } else {
+                            startVpnService(NetSieveVpnService.ACTION_START)
+                        }
+                    }
+                }
+                else -> Unit
             }
         }
     }
@@ -189,7 +202,7 @@ private fun NetSieveApp(
                     )
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
-                        text = "Локальный обход DPI • $abi • v0.4.0",
+                        text = "Локальный обход DPI • $abi • v0.5.0",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -265,7 +278,8 @@ private fun NetSieveApp(
                         abi = abi,
                         onRadarClick = handleRadarClick,
                         onSelectPreset = { VpnState.selectPreset(it) },
-                        onUpdateCustomArgs = { VpnState.updateCustomArgs(it) }
+                        onUpdateCustomArgs = { VpnState.updateCustomArgs(it) },
+                        onOpenAutoPick = { currentSection = DrawerSection.AUTO_PICK }
                     )
                     DrawerSection.AUTO_PICK -> AutoPickScreen(
                         uiState = uiState,
@@ -276,7 +290,8 @@ private fun NetSieveApp(
                     )
                     DrawerSection.DNS -> DnsSettingsScreen(
                         uiState = uiState,
-                        onSaveDns = { p, s -> VpnState.updateDns(p, s) }
+                        onSaveDns = { p, s -> VpnState.updateDns(p, s) },
+                        onToggleIpv6 = { VpnState.setEnableIpv6(it) }
                     )
                     DrawerSection.APPS -> AppPickerScreen(
                         uiState = uiState,
@@ -285,7 +300,6 @@ private fun NetSieveApp(
                         onClearSelection = { VpnState.clearSelectedApps() }
                     )
                     DrawerSection.LOGS -> LogsScreen(
-                        logs = uiState.logs,
                         onClear = { VpnState.clearLogs() }
                     )
                 }

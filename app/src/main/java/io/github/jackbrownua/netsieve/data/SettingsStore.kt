@@ -14,7 +14,7 @@ class SettingsStore(context: Context) {
         context.applicationContext.getSharedPreferences("netsieve_prefs", Context.MODE_PRIVATE)
 
     var selectedPresetId: String
-        get() = prefs.getString("selected_preset_id", "balanced") ?: "balanced"
+        get() = prefs.getString("selected_preset_id", "auto_cascade") ?: "auto_cascade"
         set(value) = prefs.edit().putString("selected_preset_id", value).apply()
 
     var customArgs: String
@@ -28,6 +28,18 @@ class SettingsStore(context: Context) {
     var dnsSecondary: String
         get() = prefs.getString("dns_secondary", "8.8.8.8") ?: "8.8.8.8"
         set(value) = prefs.edit().putString("dns_secondary", value).apply()
+
+    var enableIpv6: Boolean
+        get() = prefs.getBoolean("enable_ipv6", false)
+        set(value) = prefs.edit().putBoolean("enable_ipv6", value).apply()
+
+    var lastTestedAtMs: Long
+        get() = prefs.getLong("last_tested_at_ms", 0L)
+        set(value) = prefs.edit().putLong("last_tested_at_ms", value).apply()
+
+    var lastTestedDomain: String
+        get() = prefs.getString("last_tested_domain", "") ?: ""
+        set(value) = prefs.edit().putString("last_tested_domain", value).apply()
 
     var splitMode: SplitMode
         get() {

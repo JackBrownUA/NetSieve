@@ -18,6 +18,20 @@ enum class VpnStatus {
     DISCONNECTING
 }
 
+sealed class TunnelProbeState {
+    data object Idle : TunnelProbeState()
+    data object Checking : TunnelProbeState()
+    data class Verified(val domain: String, val latencyMs: Long) : TunnelProbeState()
+    data class Failed(val domain: String, val reason: String) : TunnelProbeState()
+}
+
+data class VpnTrafficStats(
+    val txBytes: Long = 0L,
+    val rxBytes: Long = 0L,
+    val txSpeedBytesPerSec: Long = 0L,
+    val rxSpeedBytesPerSec: Long = 0L
+)
+
 data class StrategyPreset(
     val id: String,
     val title: String,
@@ -28,18 +42,18 @@ data class StrategyPreset(
 data class VpnUiState(
     val status: VpnStatus = VpnStatus.DISCONNECTED,
     val isAutoTesting: Boolean = false,
-    val selectedPresetId: String = "balanced",
+    val activePort: Int? = null,
+    val probeState: TunnelProbeState = TunnelProbeState.Idle,
+    val selectedPresetId: String = "auto_cascade",
     val customArgs: String = "-d 1 -o 1+s -s 2+s -a 1",
     val dnsPrimary: String = "1.1.1.1",
     val dnsSecondary: String = "8.8.8.8",
+    val enableIpv6: Boolean = false,
+    val lastTestedAtMs: Long = 0L,
+    val lastTestedDomain: String = "",
     val splitMode: SplitMode = SplitMode.EXCLUDE_SELECTED,
     val selectedApps: Set<String> = emptySet(),
     val darkThemeOverride: Boolean? = null,
-    val txBytes: Long = 0L,
-    val rxBytes: Long = 0L,
-    val txSpeedBytesPerSec: Long = 0L,
-    val rxSpeedBytesPerSec: Long = 0L,
-    val logs: List<String> = emptyList(),
     val errorMessage: String? = null
 )
 
@@ -47,10 +61,10 @@ object VpnState {
     val presets: List<StrategyPreset> = listOf(
         StrategyPreset(
             id = "auto_cascade",
-title = "Умный авто-каскад",
-description = "Автопереключение на лету: Сбалансированная → Агрессивная → DisOOB",
-args = listOf(
-                    "-T", "2.5", "-u", "3600",
+            title = "Умный авто-каскад",
+            description = "Автопереключение на лету: Сбалансированная → Агрессивная → DisOOB",
+            args = listOf(
+                "-T", "2.5", "-u", "3600",
                 "-d", "1", "-o", "1+s", "-s", "2+s", "-a", "1",
                 "-A", "t,r,s",
                 "-f", "-1", "-t", "5", "-d", "1", "-s", "1+s", "-r", "1+s", "-a", "1",
@@ -96,13 +110,52 @@ args = listOf(
         )
     )
 
-    private val blockedNoArgFlags = setOf("-D", "--daemon", "-E", "--transparent", "-h", "--help", "-v", "--version")
-    private val blockedWithArgFlags = setOf("-i", "--ip", "-p", "--port", "-w", "--pidfile")
+    // Strict allowlist of safe ByeDPI DPI-evasion flags (M-3)
+    private val allowedNoArgFlags = setOf(
+        "-N", "--no-domain",
+        "-U", "--no-udp",
+        "-S", "--md5sig",
+        "-Y", "--drop-sack",
+        "-Q", "--tls-sni-only"
+    )
+    private val allowedWithArgFlags = setOf(
+        "-s", "--split",
+        "-d", "--disorder",
+        "-o", "--oob",
+        "-q", "--disoob",
+        "-f", "--fake",
+        "-r", "--tlsrec",
+        "-t", "--ttl",
+        "-a", "--udp-fake",
+        "-A", "--auto",
+        "-T", "--timeout",
+        "-u", "--cache-ttl",
+        "-M", "--mod-http",
+        "-n", "--fake-sni",
+        "-K", "--proto",
+        "-k", "--tls-sni",
+        "-m", "--max-open",
+        "-O", "--fake-offset",
+        "-e", "--oob-data",
+        "-l", "--fake-data",
+        "-g", "--def-ttl",
+        "-G", "--custom-ttl",
+        "-b", "--buf-size",
+        "-B", "--fake-tls-mod",
+        "-F", "--ip-id",
+        "-V", "--pf"
+    )
 
     private var store: SettingsStore? = null
 
     private val _state = MutableStateFlow(VpnUiState())
     val state: StateFlow<VpnUiState> = _state.asStateFlow()
+
+    private val _stats = MutableStateFlow(VpnTrafficStats())
+    val stats: StateFlow<VpnTrafficStats> = _stats.asStateFlow()
+
+    private val _logs = MutableStateFlow<List<String>>(emptyList())
+    val logs: StateFlow<List<String>> = _logs.asStateFlow()
 
     private val timeFormatter: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm:ss")
 
@@ -117,6 +170,9 @@ args = listOf(
                 customArgs = s.customArgs,
                 dnsPrimary = s.dnsPrimary,
                 dnsSecondary = s.dnsSecondary,
+                enableIpv6 = s.enableIpv6,
+                lastTestedAtMs = s.lastTestedAtMs,
+                lastTestedDomain = s.lastTestedDomain,
                 splitMode = s.splitMode,
                 selectedApps = s.selectedApps,
                 darkThemeOverride = s.darkThemeOverride
@@ -143,6 +199,19 @@ args = listOf(
         store?.dnsSecondary = s
         _state.update { it.copy(dnsPrimary = p, dnsSecondary = s) }
         log("DNS обновлён: $p" + if (s.isNotEmpty()) ", $s" else "")
+    }
+
+    fun setEnableIpv6(enabled: Boolean) {
+        store?.enableIpv6 = enabled
+        _state.update { it.copy(enableIpv6 = enabled) }
+        log("IPv6 в туннеле: ${if (enabled) "включён" else "выключен"}")
+    }
+
+    fun recordAutoTest(domain: String) {
+        val now = System.currentTimeMillis()
+        store?.lastTestedAtMs = now
+        store?.lastTestedDomain = domain
+        _state.update { it.copy(lastTestedAtMs = now, lastTestedDomain = domain) }
     }
 
     fun setSplitMode(mode: SplitMode) {
@@ -176,7 +245,15 @@ args = listOf(
         _state.update { it.copy(isAutoTesting = active) }
     }
 
-    fun currentPreset(): StrategyPreset {
+    fun setActivePort(port: Int?) {
+        _state.update { it.copy(activePort = port) }
+    }
+
+    fun setProbeState(probe: TunnelProbeState) {
+        _state.update { it.copy(probeState = probe) }
+    }
+
+    private fun currentPreset(): StrategyPreset {
         val id = _state.value.selectedPresetId
         return presets.firstOrNull { it.id == id } ?: presets.first()
     }
@@ -196,41 +273,39 @@ args = listOf(
     }
 
     fun setStatus(status: VpnStatus, error: String? = null) {
+        val resetAll = status == VpnStatus.DISCONNECTED
+        val resetSpeed = resetAll || status == VpnStatus.PAUSED
         _state.update {
-            val reset = status == VpnStatus.DISCONNECTED
-            val resetSpeed = reset || status == VpnStatus.PAUSED
             it.copy(
                 status = status,
                 errorMessage = error,
-                txBytes = if (reset) 0L else it.txBytes,
-                rxBytes = if (reset) 0L else it.rxBytes,
-                txSpeedBytesPerSec = if (resetSpeed) 0L else it.txSpeedBytesPerSec,
-                rxSpeedBytesPerSec = if (resetSpeed) 0L else it.rxSpeedBytesPerSec
+                activePort = if (resetAll || status == VpnStatus.PAUSED) null else it.activePort,
+                probeState = if (status != VpnStatus.CONNECTED) TunnelProbeState.Idle else it.probeState
             )
+        }
+        if (resetAll) {
+            _stats.value = VpnTrafficStats()
+        } else if (resetSpeed) {
+            _stats.update { it.copy(txSpeedBytesPerSec = 0L, rxSpeedBytesPerSec = 0L) }
         }
     }
 
     fun updateStats(txBytes: Long, rxBytes: Long, txSpeed: Long = 0L, rxSpeed: Long = 0L) {
-        _state.update {
-            it.copy(
-                txBytes = txBytes,
-                rxBytes = rxBytes,
-                txSpeedBytesPerSec = txSpeed,
-                rxSpeedBytesPerSec = rxSpeed
-            )
-        }
+        _stats.value = VpnTrafficStats(
+            txBytes = txBytes,
+            rxBytes = rxBytes,
+            txSpeedBytesPerSec = txSpeed,
+            rxSpeedBytesPerSec = rxSpeed
+        )
     }
 
     fun log(message: String) {
         val line = "[${LocalTime.now().format(timeFormatter)}] $message"
-        _state.update { current ->
-            val updated = (current.logs + line).takeLast(250)
-            current.copy(logs = updated)
-        }
+        _logs.update { current -> (current + line).takeLast(250) }
     }
 
     fun clearLogs() {
-        _state.update { it.copy(logs = emptyList()) }
+        _logs.value = emptyList()
     }
 
     private fun sanitizeCustomArgs(raw: String): List<String> {
@@ -240,38 +315,53 @@ args = listOf(
         var i = 0
         while (i < tokens.size) {
             val token = tokens[i]
+            val hasEq = token.contains("=")
             val key = token.substringBefore("=")
             when {
-                key in blockedNoArgFlags -> {
-                    skipped.add(token)
-                    i++
-                }
-                key in blockedWithArgFlags -> {
-                    skipped.add(token)
-                    i += if (token.contains("=")) 1 else 2
-                }
-                token.startsWith("-i") && token.length > 2 -> {
-                    skipped.add(token)
-                    i++
-                }
-                token.startsWith("-p") && token.length > 2 -> {
-                    skipped.add(token)
-                    i++
-                }
-                token.startsWith("-w") && token.length > 2 -> {
-                    skipped.add(token)
-                    i++
-                }
-                else -> {
+                key in allowedNoArgFlags && !hasEq -> {
                     result.add(token)
                     i++
+                }
+                key in allowedWithArgFlags -> {
+                    if (hasEq) {
+                        val value = token.substringAfter("=")
+                        if (isSafeArgValue(value)) {
+                            result.add(token)
+                        } else {
+                            skipped.add(token)
+                        }
+                        i++
+                    } else if (i + 1 < tokens.size && isSafeArgValue(tokens[i + 1])) {
+                        result.add(key)
+                        result.add(tokens[i + 1])
+                        i += 2
+                    } else {
+                        skipped.add(token)
+                        i++
+                    }
+                }
+                else -> {
+                    skipped.add(token)
+                    // If an unknown flag was followed by a non-flag value, skip the value too
+                    if (!hasEq && token.startsWith("-") && i + 1 < tokens.size && !tokens[i + 1].startsWith("-")) {
+                        i += 2
+                    } else {
+                        i++
+                    }
                 }
             }
         }
         if (skipped.isNotEmpty()) {
-            log("Заблокированы небезопасные флаги в ручных аргументах: ${skipped.joinToString(", ")}")
+            log("Отфильтрованы неразрешённые флаги: ${skipped.joinToString(", ")}")
         }
         return result
+    }
+
+    private fun isSafeArgValue(value: String): Boolean {
+        if (value.isEmpty() || value.length > 128) return false
+        return value.all { ch ->
+            ch.isLetterOrDigit() || ch in setOf('.', '-', '+', '_', ',', ':', '/')
+        } && !value.contains("..")
     }
 
     private fun tokenizeArgs(input: String): List<String> {

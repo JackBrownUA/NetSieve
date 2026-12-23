@@ -25,7 +25,7 @@ jobs:
         with:
           submodules: recursive
 
-      - name: Fetch native sources
+      - name: Fetch and patch native sources
         shell: bash
         run: |
           set -euo pipefail
@@ -48,13 +48,15 @@ jobs:
           fetch "$BYEDPI_REPO" "app/src/main/cpp/byedpi" "main.c" "$BYEDPI_REF"
           fetch "$HEV_REPO" "app/src/main/jni/hev-socks5-tunnel" "Android.mk" "$HEV_REF"
 
-          if ! grep -q "netsieve_stop_server" app/src/main/cpp/byedpi/proxy.c; then
-                  printf '\nvoid netsieve_stop_server(void) {\n    int fd = server_fd;\n    server_fd = -1;\n    if (fd > 0) {\n        shutdown(fd, SHUT_RDWR);\n    }\n}\n' >> app/src/main/cpp/byedpi/proxy.c
-            echo "Patched byedpi/proxy.c with safe netsieve_stop_server"
+          PATCH_FILE="$(pwd)/app/src/main/cpp/byedpi_stop.patch"
+          if ! grep -q "netsieve_reset_stop" app/src/main/cpp/byedpi/proxy.c; then
+            git -C app/src/main/cpp/byedpi apply --check "$PATCH_FILE"
+            git -C app/src/main/cpp/byedpi apply "$PATCH_FILE"
+            echo "Applied byedpi_stop.patch cleanly"
           fi
 
       - name: Set up JDK 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: "17"
@@ -81,6 +83,7 @@ jobs:
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.9"
+
       - name: Decode exact app icon
         shell: bash
         run: |
@@ -88,23 +91,47 @@ jobs:
           mkdir -p app/src/main/res/drawable-nodpi
           base64 -d scripts/ic_launcher_art.b64 > app/src/main/res/drawable-nodpi/ic_launcher_art.webp
           ls -lh app/src/main/res/drawable-nodpi/ic_launcher_art.webp
-          
-      - name: Build debug APK
-        run: gradle :app:assembleDebug --stacktrace --no-daemon
 
-      - name: Verify native libraries inside APK
+      - name: Prepare release signing keystore
+        shell: bash
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+        run: |
+          set -euo pipefail
+          if [ -n "${KEYSTORE_BASE64:-}" ]; then
+            echo "$KEYSTORE_BASE64" | base64 -d > /tmp/netsieve-release.jks
+            echo "KEYSTORE_FILE=/tmp/netsieve-release.jks" >> "$GITHUB_ENV"
+            echo "Using persistent release keystore from GitHub Secrets"
+          else
+            echo "No KEYSTORE_BASE64 secret configured; release APK will use debug signing fallback"
+          fi
+
+      - name: Build release APK (R8)
+        env:
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: gradle :app:assembleRelease --stacktrace --no-daemon
+
+      - name: Rename and verify APK (native libs + 16 KB alignment)
         shell: bash
         run: |
           set -euo pipefail
-          APK=$(ls app/build/outputs/apk/debug/*.apk | head -n 1)
-          echo "APK: $APK"
-          unzip -l "$APK" | grep -E "lib/.*\.so" || { echo "Нативные библиотеки не найдены в APK"; exit 1; }
-          unzip -l "$APK" | grep -q "libnetsieve.so" || { echo "libnetsieve.so отсутствует"; exit 1; }
-          unzip -l "$APK" | grep -q "libhev-socks5-tunnel.so" || { echo "libhev-socks5-tunnel.so отсутствует"; exit 1; }
+          RAW_APK=$(ls app/build/outputs/apk/release/*.apk | head -n 1)
+          OUT_APK="app/build/outputs/apk/release/NetSieve.apk"
+          if [ "$RAW_APK" != "$OUT_APK" ]; then
+            cp "$RAW_APK" "$OUT_APK"
+          fi
+          ls -lh "$OUT_APK"
+          unzip -l "$OUT_APK" | grep -E "lib/.*\.so" || { echo "Нативные библиотеки не найдены в APK"; exit 1; }
+          unzip -l "$OUT_APK" | grep -q "libnetsieve.so" || { echo "libnetsieve.so отсутствует"; exit 1; }
+          unzip -l "$OUT_APK" | grep -q "libhev-socks5-tunnel.so" || { echo "libhev-socks5-tunnel.so отсутствует"; exit 1; }
+          "${ANDROID_HOME}/build-tools/35.0.0/zipalign" -c -P 16 4 "$OUT_APK"
+          echo "16 KB page alignment verified OK"
 
-      - name: Upload APK
+      - name: Upload NetSieve APK
         uses: actions/upload-artifact@v4
         with:
-          name: netsieve-debug-apk
-          path: app/build/outputs/apk/debug/*.apk
+          name: NetSieve
+          path: app/build/outputs/apk/release/NetSieve.apk
           if-no-files-found: error
